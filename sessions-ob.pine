@@ -185,9 +185,9 @@ ict_use_htf        = input.bool(false, 'HTF Bias Filter', group = grp_ict, inlin
      tooltip = 'Longs only when the higher-timeframe close is above its EMA, shorts only below. Uses the previous closed HTF bar (no repainting).')
 ict_htf_tf         = input.timeframe('240', '', group = grp_ict, inline = 'htf')
 ict_htf_len        = input.int(50, '', group = grp_ict, inline = 'htf', minval = 5, maxval = 400)
-ict_eod            = input.bool(false, 'Cancel at Session End (NY)', group = grp_ict, inline = 'eod')
+ict_eod            = input.bool(true, 'Cancel at Session End (NY)', group = grp_ict, inline = 'eod')
 ict_eod_hhmm       = input.int(1600, '', minval = 0, maxval = 2359, group = grp_ict, inline = 'eod',
-     tooltip = 'Day-trading mode: at the first bar that ends at or after this New York time, cancel all setups. ICT killzone setups are intraday; on MNQ/MES this avoided multi-day holds and improved results in testing. Leave off for 24/7 markets such as crypto.')
+     tooltip = 'Day-trading mode: at the first bar that ends at or after this New York time, cancel all setups. ICT killzone setups are intraday; on MNQ/MES this avoided multi-day holds and improved results in testing. On by default for MNQ/MES; turn off for 24/7 markets such as crypto.')
 ict_show_levels    = input.bool(true, 'Show Zone + Entry/SL/TP', group = grp_ict)
 ict_show_dash      = input.bool(true, 'Show Status Panel', group = grp_ict)
 ict_bull_valid_css = input.color(color.new(#4169E1, 70), 'Zone Color (Bull / Bear)',  inline = 'ict_css', group = grp_ict)

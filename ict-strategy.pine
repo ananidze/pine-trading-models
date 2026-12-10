@@ -1,5 +1,9 @@
 // This work is licensed under a Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) https://creativecommons.org/licenses/by-nc-sa/4.0/
 //
+// Defaults are set for MNQ / MES micro futures (per-contract commission,
+// whole-contract sizing, flat at the NY session end). For crypto or other
+// 24/7 markets, switch commission to percent and turn off Flat at Session End.
+//
 // Backtest of the ICT entry model from sessions-ob.pine:
 //   SSL/BSL sweep → displacement → MSS → limit order at the FVG/OB of that leg.
 //   Stop beyond the sweep extreme, target = opposite liquidity or fixed R.
@@ -12,9 +16,9 @@
 strategy('ICT Entry Model — Backtest', 'ICT BT', overlay = true,
      initial_capital = 10000, currency = currency.NONE,
      default_qty_type = strategy.fixed, default_qty_value = 1,
-     commission_type = strategy.commission.percent, commission_value = 0.02,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.62,
      slippage = 1, pyramiding = 0, max_bars_back = 500,
-     margin_long = 100, margin_short = 100)
+     margin_long = 0, margin_short = 0)
 
 // ============================================================================
 // INPUTS — BACKTEST
@@ -25,15 +29,16 @@ bt_start     = input.time(timestamp('2020-01-01T00:00:00'), 'From', group = grp_
 bt_end       = input.time(timestamp('2099-01-01T00:00:00'), 'To',   group = grp_bt)
 bt_dir       = input.string('Both', 'Direction', options = ['Both', 'Long only', 'Short only'], group = grp_bt)
 bt_size_mode = input.string('Risk % of Equity', 'Position Size', options = ['Risk % of Equity', 'Fixed Qty'], group = grp_bt,
-     tooltip = 'Risk % of Equity: quantity is chosen so that hitting the stop loses this percent of current equity.\nFixed Qty: always the quantity below.')
+     tooltip = 'Risk % of Equity: quantity is chosen so that hitting the stop loses this percent of current equity.\nFutures (MNQ/MES): rounded down to whole contracts, minimum 1 and at most Max Contracts, so risk on a wide stop can exceed the target %.\nFixed Qty: always the quantity below.')
+bt_max_ctr   = input.int(10, 'Max Contracts (futures)', minval = 1, maxval = 500, group = grp_bt)
 bt_risk_pct  = input.float(1.0, 'Risk %',    minval = 0.1, maxval = 10, step = 0.1, group = grp_bt)
 bt_fixed_qty = input.float(1.0, 'Fixed Qty', minval = 0.0001, group = grp_bt)
 bt_max_day   = input.int(2, 'Max Trades / Day', minval = 1, maxval = 20, group = grp_bt)
 bt_max_hold  = input.int(0, 'Max Bars in Trade (0 = off)', minval = 0, group = grp_bt,
      tooltip = 'Close the position at market after this many bars if neither stop nor target was hit.')
-bt_eod       = input.bool(false, 'Flat at Session End (NY)', group = grp_bt, inline = 'eod')
+bt_eod       = input.bool(true, 'Flat at Session End (NY)', group = grp_bt, inline = 'eod')
 bt_eod_hhmm  = input.int(1600, '', minval = 0, maxval = 2359, group = grp_bt, inline = 'eod',
-     tooltip = 'Day-trading mode: at the first bar that ends at or after this New York time, cancel all setups, pending orders and close any open position at the close of that bar. ICT killzone setups are intraday; on MNQ/MES this avoided multi-day holds and improved results in testing. Leave off for 24/7 markets such as crypto.')
+     tooltip = 'Day-trading mode: at the first bar that ends at or after this New York time, cancel all setups, pending orders and close any open position at the close of that bar. ICT killzone setups are intraday; on MNQ/MES this avoided multi-day holds and improved results in testing. On by default for MNQ/MES; turn off for 24/7 markets such as crypto.')
 bt_show_stats = input.bool(true, 'Show Stats Panel', group = grp_bt)
 
 // ============================================================================
@@ -429,13 +434,17 @@ if barstate.isconfirmed
 // ORDERS
 // ============================================================================
 
-// Risk-based size, capped so the position value never exceeds equity
-// (avoids margin calls on very tight stops)
+// Risk-based size.
+// Futures: whole contracts between 1 and Max Contracts (margin is not simulated).
+// Other markets: capped so the position value never exceeds equity.
+is_futures = syminfo.type == 'futures'
 calc_qty(float entry_px, float stop_px) =>
     float per_unit = math.abs(entry_px - stop_px) * syminfo.pointvalue
-    float max_qty  = strategy.equity / (entry_px * syminfo.pointvalue)
     float risk_qty = per_unit > 0 ? strategy.equity * bt_risk_pct / 100 / per_unit : bt_fixed_qty
-    bt_size_mode == 'Fixed Qty' ? bt_fixed_qty : math.min(risk_qty, max_qty)
+    float fut_qty  = math.min(bt_max_ctr, math.max(1, math.floor(risk_qty)))
+    float max_qty  = strategy.equity / (entry_px * syminfo.pointvalue)
+    float sized    = is_futures ? fut_qty : math.min(risk_qty, max_qty)
+    bt_size_mode == 'Fixed Qty' ? bt_fixed_qty : sized
 
 new_day = ta.change(time('D')) != 0
 var int trades_today = 0

@@ -42,7 +42,11 @@ A strategy version of the ICT model above, so you can measure whether it actuall
 - Sizes positions by **risk % of equity** (or a fixed quantity).
 - Lets you switch each filter (Premium/Discount, killzones, higher-timeframe bias) on and off to see what each one adds.
 - Shows trades, win rate, profit factor and average trade in a panel; full results are in the **Strategy Tester** tab.
-- **Flat at Session End (NY)** (off by default): closes the trade and cancels setups at 16:00 New York time. Turn it on for day-trading futures such as MNQ and MES. Leave it off for 24/7 markets such as crypto, where holding trades longer did better in testing. The indicator has the matching **Cancel at Session End** option.
+- **Set up for MNQ / MES by default:**
+  - **Flat at Session End (NY)** is on: the trade is closed and setups are cancelled at 16:00 New York time. The indicator's matching **Cancel at Session End** option is on too.
+  - Commission is $0.62 per contract per side, with 1 tick of slippage. Change both to your broker's numbers under *Settings → Properties*.
+  - Position size is rounded down to whole contracts (minimum 1, at most **Max Contracts**). Margin is not simulated for futures.
+- **For crypto or other 24/7 markets:** turn off Flat at Session End and set commission to a percentage. Holding trades longer did better on crypto in testing.
 
 > Set realistic commission and slippage for your instrument under *Settings → Properties* before trusting the results.
 
