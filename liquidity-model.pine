@@ -20,15 +20,15 @@ i_htfMALen   = input.int(50, "MA Length", minval=5, maxval=200, group=grpBias,
 
 // ─── Sessions ───────────────────────────────────────────────────────────────
 grpKZ        = "Sessions"
-i_kzLondon   = input.bool(true, "London  (08:00 – 12:00)", group=grpKZ,
-     tooltip="High liquidity — frequent sweeps and reversals.")
-i_kzNY       = input.bool(true, "New York  (13:00 – 17:00)", group=grpKZ,
-     tooltip="High volatility — strongest displacements.")
-i_kzAsia     = input.bool(false, "Asia  (00:00 – 04:00)", group=grpKZ,
-     tooltip="Lower volatility — enable for 24h instruments like crypto.")
-i_kzTZ       = input.string("UTC", "Timezone", group=grpKZ,
-     options=["UTC", "America/New_York", "Europe/London", "Asia/Tokyo"],
-     tooltip="Match to your chart timezone for accurate session shading.")
+i_kzLondon   = input.bool(true, "London", inline="lon", group=grpKZ)
+i_kzLonSes   = input.session("0800-1200", "", inline="lon", group=grpKZ,
+     tooltip="London local time (Europe/London). High liquidity — frequent sweeps and reversals. DST is handled automatically.")
+i_kzNY       = input.bool(true, "New York", inline="ny", group=grpKZ)
+i_kzNYSes    = input.session("0800-1200", "", inline="ny", group=grpKZ,
+     tooltip="New York local time (America/New_York). High volatility — strongest displacements. DST is handled automatically.")
+i_kzAsia     = input.bool(false, "Asia", inline="asia", group=grpKZ)
+i_kzAsiaSes  = input.session("0900-1300", "", inline="asia", group=grpKZ,
+     tooltip="Tokyo local time (Asia/Tokyo). Lower volatility — enable for 24h instruments like crypto.")
 
 // ─── Structure ──────────────────────────────────────────────────────────────
 grpStruct    = "Structure"
@@ -48,6 +48,8 @@ i_confirmBars = input.int(10, "Confirmation Age", minval=1, maxval=50, group=grp
      tooltip="Minimum age before a zone is tradeable.\nFilters premature sweeps.")
 i_maxPoolAge = input.int(500, "Max Zone Age", minval=50, maxval=2000, group=grpPool,
      tooltip="Expire zones older than this.\nLower for intraday, higher for swing.")
+i_mergeATR   = input.float(0.25, "Merge Tolerance (× ATR)", minval=0.0, maxval=2.0, step=0.05, group=grpPool,
+     tooltip="Swings closer than this (as a fraction of ATR(14)) merge into one zone.\nATR-based, so it behaves the same on FX, indices and crypto.")
 
 // ─── Entry Logic ────────────────────────────────────────────────────────────
 grpEntry     = "Entry Logic"
@@ -61,9 +63,9 @@ i_dispATR    = input.float(0.5, "Displacement × ATR", minval=0.1, maxval=2.0,
      tooltip="Minimum body size as ATR multiple.\nHigher = only strong displacements qualify.")
 i_dispWindow = input.int(3, "Displacement Window", minval=1, maxval=10, group=grpEntry,
      tooltip="Bars after sweep to look for displacement.")
-i_minRR      = input.float(2.0, "Min R:R", minval=1.0, maxval=5.0,
+i_minRR      = input.float(2.0, "Target R:R", minval=1.0, maxval=5.0,
      step=0.5, group=grpEntry,
-     tooltip="Minimum risk-to-reward ratio.\nProp standard: 2.0+")
+     tooltip="Take-profit distance as a multiple of risk.\nThe target is placed at exactly this R.\nProp standard: 2.0+")
 
 // ─── Risk ───────────────────────────────────────────────────────────────────
 grpRisk      = "Risk"
@@ -93,6 +95,12 @@ i_neutColor  = input.color(#787b86, "Neutral", group=grpTheme)
 // ============================================================================
 // USER-DEFINED TYPES
 // ============================================================================
+
+type Outcome
+    int   dir
+    int   bar
+    float sl
+    float tp
 
 type LiqPool
     float top
@@ -158,9 +166,13 @@ isConfirmed = barstate.isconfirmed
 // TREND BIAS ENGINE
 // ============================================================================
 
-htfExpr = i_htfMAType == "EMA" ? ta.ema(close, i_htfMALen) : ta.sma(close, i_htfMALen)
-[htfC, htfM] = request.security(syminfo.tickerid, i_htfTF, [close, htfExpr],
-     lookahead=barmerge.lookahead_off)
+htfEma  = ta.ema(close, i_htfMALen)
+htfSma  = ta.sma(close, i_htfMALen)
+htfExpr = i_htfMAType == "EMA" ? htfEma : htfSma
+// Previous CLOSED higher-timeframe bar + lookahead_on = identical values on
+// historical and realtime bars (no repainting)
+[htfC, htfM] = request.security(syminfo.tickerid, i_htfTF, [close[1], htfExpr[1]],
+     lookahead=barmerge.lookahead_on)
 
 htfBull = not na(htfC) and not na(htfM) and htfC > htfM
 htfBear = not na(htfC) and not na(htfM) and htfC < htfM
@@ -169,12 +181,13 @@ htfBear = not na(htfC) and not na(htfM) and htfC < htfM
 // SESSION DETECTION
 // ============================================================================
 
-kzH = hour(time, i_kzTZ)
-
-isLondon  = kzH >= 8  and kzH < 12
-isNY      = kzH >= 13 and kzH < 17
-isOverlap = kzH >= 13 and kzH < 16
-isAsia    = kzH >= 0  and kzH < 4
+isLondon  = not na(time(timeframe.period, i_kzLonSes,  "Europe/London"))
+isNY      = not na(time(timeframe.period, i_kzNYSes,   "America/New_York"))
+isAsia    = not na(time(timeframe.period, i_kzAsiaSes, "Asia/Tokyo"))
+// London cash market (08:00–16:30 London time) still open during the NY window.
+// This is the real London/New York overlap, independent of the killzone windows.
+londonOpen = not na(time(timeframe.period, "0800-1630", "Europe/London"))
+isOverlap  = isNY and londonOpen
 
 inKZ = (i_kzLondon and isLondon) or (i_kzNY and isNY) or (i_kzAsia and isAsia)
 
@@ -208,7 +221,7 @@ if not na(ph)
     if bearPools.size() > 0
         for i = bearPools.size() - 1 to 0 by 1
             p = bearPools.get(i)
-            if not p.swept and math.abs(sTop - p.top) / math.max(p.top, 1) < 0.003
+            if not p.swept and math.abs(sTop - p.top) <= i_mergeATR * atrVal
                 p.top := math.max(p.top, sTop)
                 p.btm := math.min(p.btm, sBtm)
                 p.bx.set_top(p.top)
@@ -234,7 +247,7 @@ if not na(pl)
     if bullPools.size() > 0
         for i = bullPools.size() - 1 to 0 by 1
             p = bullPools.get(i)
-            if not p.swept and math.abs(sBtm - p.btm) / math.max(p.btm, 1) < 0.003
+            if not p.swept and math.abs(sBtm - p.btm) <= i_mergeATR * atrVal
                 p.top := math.max(p.top, sTop)
                 p.btm := math.min(p.btm, sBtm)
                 p.bx.set_top(p.top)
@@ -254,10 +267,29 @@ if not na(pl)
 // ZONE MANAGEMENT — TOUCHES, SWEEPS, EXPIRATION
 // ============================================================================
 
-var int   sweepDir      = 0
-var int   sweepBarIdx   = 0
-var float sweepPoolTop  = na
-var float sweepPoolBtm  = na
+// Each direction keeps its own pending sweep, so a sweep on one side no
+// longer overwrites a pending setup on the other.
+var int   bullSweepBar  = na
+var float bullSweepBtm  = na
+var int   bearSweepBar  = na
+var float bearSweepTop  = na
+bool      bullSweptNow  = false
+bool      bearSweptNow  = false
+
+// Event labels (sweep / entry) are capped so they never push the zone labels
+// out of TradingView's 500-label budget.
+var array<label> eventLabels = array.new<label>()
+trackLabel(label lb) =>
+    eventLabels.push(lb)
+    if eventLabels.size() > 100
+        eventLabels.shift().delete()
+    eventLabels.size()
+
+// Outcome tracking for the dashboard. Every signal is tracked until its stop
+// or target is hit, so overlapping signals are all counted.
+var array<Outcome> openOutcomes = array.new<Outcome>()
+var int wins   = 0
+var int losses = 0
 
 var bool  longSignal    = false
 var bool  shortSignal   = false
@@ -322,13 +354,12 @@ if bearPools.size() > 0
                 p.bx.set_border_style(line.style_dashed)
                 p.bx.set_bgcolor(color.new(BEAR, 92))
                 p.bx.set_right(n)
-                sweepBarIdx  := n
-                sweepDir     := -1
-                sweepPoolTop := p.top
-                sweepPoolBtm := p.btm
-                label.new(n, high + atrVal * 0.15, "sweep",
+                bearSweepBar := n
+                bearSweepTop := p.top
+                bearSweptNow := true
+                trackLabel(label.new(n, high + atrVal * 0.15, "sweep",
                      color=TRANSPARENT, textcolor=BEAR,
-                     style=label.style_label_down, size=size.tiny)
+                     style=label.style_label_down, size=size.tiny))
 
 // ─── Buy-Side Zones (Swing Lows) ───────────────────────────────────────────
 if bullPools.size() > 0
@@ -372,26 +403,39 @@ if bullPools.size() > 0
                 p.bx.set_border_style(line.style_dashed)
                 p.bx.set_bgcolor(color.new(BULL, 92))
                 p.bx.set_right(n)
-                sweepBarIdx  := n
-                sweepDir     := 1
-                sweepPoolTop := p.top
-                sweepPoolBtm := p.btm
-                label.new(n, low - atrVal * 0.15, "sweep",
+                bullSweepBar := n
+                bullSweepBtm := p.btm
+                bullSweptNow := true
+                trackLabel(label.new(n, low - atrVal * 0.15, "sweep",
                      color=TRANSPARENT, textcolor=BULL,
-                     style=label.style_label_up, size=size.tiny)
+                     style=label.style_label_up, size=size.tiny))
 
 // ============================================================================
 // DISPLACEMENT & ENTRY SIGNALS
 // ============================================================================
 
-barsSinceSweep = n - sweepBarIdx
 hasDisp = bodyAbs >= i_dispATR * atrVal
 
+// ─── Resolve the tracked trade (stop checked first = conservative) ─────────
+if isConfirmed and openOutcomes.size() > 0
+    for i = openOutcomes.size() - 1 to 0
+        o = openOutcomes.get(i)
+        if n > o.bar
+            hitSL = o.dir == 1 ? low <= o.sl : high >= o.sl
+            hitTP = o.dir == 1 ? high >= o.tp : low <= o.tp
+            if hitSL
+                losses += 1
+                openOutcomes.remove(i)
+            else if hitTP
+                wins += 1
+                openOutcomes.remove(i)
+
 // ─── Long ───────────────────────────────────────────────────────────────────
-if barsSinceSweep > 0 and barsSinceSweep <= i_dispWindow and sweepDir == 1
+bullBars = n - bullSweepBar
+if not na(bullSweepBar) and bullBars > 0 and bullBars <= i_dispWindow
     dispOK = not i_reqDisp or (hasDisp and close > open)
     if isConfirmed and inKZ and htfBull and dispOK and dailyTrades < i_maxTrades
-        sl   = sweepPoolBtm - slBuf
+        sl   = bullSweepBtm - slBuf
         risk = close - sl
         if risk > 0
             tp = close + risk * i_minRR
@@ -401,17 +445,19 @@ if barsSinceSweep > 0 and barsSinceSweep <= i_dispWindow and sweepDir == 1
             entryPrc    := close
             entryBarIdx := n
             dailyTrades += 1
-            sweepDir    := 0
-            label.new(n, low - atrVal * 0.35,
+            bullSweepBar := na
+            openOutcomes.push(Outcome.new(1, n, sl, tp))
+            trackLabel(label.new(n, low - atrVal * 0.35,
                  "Long  " + str.tostring(close, format.mintick),
                  color=BULL, textcolor=color.white,
-                 style=label.style_label_up, size=size.tiny)
+                 style=label.style_label_up, size=size.tiny))
 
 // ─── Short ──────────────────────────────────────────────────────────────────
-if barsSinceSweep > 0 and barsSinceSweep <= i_dispWindow and sweepDir == -1
+bearBars = n - bearSweepBar
+if not na(bearSweepBar) and bearBars > 0 and bearBars <= i_dispWindow
     dispOK = not i_reqDisp or (hasDisp and close < open)
     if isConfirmed and inKZ and htfBear and dispOK and dailyTrades < i_maxTrades
-        sl   = sweepPoolTop + slBuf
+        sl   = bearSweepTop + slBuf
         risk = sl - close
         if risk > 0
             tp = close - risk * i_minRR
@@ -421,11 +467,12 @@ if barsSinceSweep > 0 and barsSinceSweep <= i_dispWindow and sweepDir == -1
             entryPrc    := close
             entryBarIdx := n
             dailyTrades += 1
-            sweepDir    := 0
-            label.new(n, high + atrVal * 0.35,
+            bearSweepBar := na
+            openOutcomes.push(Outcome.new(-1, n, sl, tp))
+            trackLabel(label.new(n, high + atrVal * 0.35,
                  "Short  " + str.tostring(close, format.mintick),
                  color=BEAR, textcolor=color.white,
-                 style=label.style_label_down, size=size.tiny)
+                 style=label.style_label_down, size=size.tiny))
 
 // ============================================================================
 // SL / TP VISUALIZATION
@@ -470,7 +517,7 @@ var table dash = na
 
 if i_showDash and barstate.islast
     if na(dash)
-        dash := table.new(dashPos, 2, 8,
+        dash := table.new(dashPos, 2, 9,
              bgcolor=TBL_BG, border_width=1, border_color=TBL_FRAME,
              frame_width=2, frame_color=TBL_FRAME)
 
@@ -521,8 +568,17 @@ if i_showDash and barstate.islast
     table.cell(dash, 1, 6, " " + i_htfTF + "  " + i_htfMAType + " " + str.tostring(i_htfMALen) + "  ·  " + i_sweepMode + " ", text_color=TXT_DIM, text_size=size.tiny, bgcolor=TBL_BG)
 
     // Row 7 — R:R
-    table.cell(dash, 0, 7, " Min R:R ", text_color=TXT_DIM, text_size=size.tiny, bgcolor=TBL_BG)
+    table.cell(dash, 0, 7, " Target R:R ", text_color=TXT_DIM, text_size=size.tiny, bgcolor=TBL_BG)
     table.cell(dash, 1, 7, " 1 : " + str.tostring(i_minRR, "#.#") + " ", text_color=ACCENT, text_size=size.tiny, bgcolor=TBL_BG)
+
+    // Row 8 — Results of past signals (SL checked before TP on the same bar)
+    resolved = wins + losses
+    winRate  = resolved > 0 ? wins * 100.0 / resolved : na
+    openTxt  = openOutcomes.size() > 0 ? "  ·  " + str.tostring(openOutcomes.size()) + " open" : ""
+    resTxt   = resolved > 0 ? str.tostring(wins) + " W  /  " + str.tostring(losses) + " L  ·  " + str.tostring(winRate, "#") + "%" + openTxt : "—" + openTxt
+    resCss   = resolved == 0 ? TXT_DIM : winRate * i_minRR >= (100 - winRate) ? BULL : BEAR
+    table.cell(dash, 0, 8, " Results ", text_color=TXT_DIM, text_size=size.tiny, bgcolor=TBL_BG)
+    table.cell(dash, 1, 8, " " + resTxt + " ", text_color=resCss, text_size=size.tiny, bgcolor=TBL_BG)
 
 // ============================================================================
 // PLOTS
@@ -556,9 +612,10 @@ if shortSignal
          + "  |  R:R 1:" + str.tostring(i_minRR, "#.#")
          + "  |  " + kzName, alert.freq_once_per_bar_close)
 
-if sweepBarIdx == n and sweepDir != 0
-    alert(syminfo.ticker + " — " + (sweepDir == 1 ? "Buy" : "Sell")
-         + "-side liquidity swept", alert.freq_once_per_bar_close)
+if bullSweptNow
+    alert(syminfo.ticker + " — Buy-side zone swept (swing low taken and reclaimed)", alert.freq_once_per_bar_close)
+if bearSweptNow
+    alert(syminfo.ticker + " — Sell-side zone swept (swing high taken and rejected)", alert.freq_once_per_bar_close)
 
 biasFlip = (htfBull and not htfBull[1]) or (htfBear and not htfBear[1])
 if biasFlip
